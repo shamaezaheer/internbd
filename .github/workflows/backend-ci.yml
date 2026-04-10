@@ -1,0 +1,46 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main, staging]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-ci.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]" aiosqlite
+
+      - name: Lint (ruff)
+        run: ruff check . && ruff format --check .
+
+      - name: Type check (mypy)
+        run: mypy app
+        continue-on-error: true  # Strict typing is a goal; don't block on it early
+
+      - name: Run tests
+        run: pytest -x --cov=app --cov-report=term-missing
+        env:
+          DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+          JWT_SECRET: "test-secret-key-for-ci-only"
+          REDIS_URL: "redis://localhost:6379/0"

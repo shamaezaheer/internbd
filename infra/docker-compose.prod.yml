@@ -1,0 +1,108 @@
+version: "3.9"
+
+# NOTE: Bind application containers to 127.0.0.1 only.
+# Postgres and Redis have NO host port mapping — Docker network only.
+# All traffic enters via Nginx on the host.
+
+services:
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: ghcr.io/shamaezaheer/internbd-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file: .env.prod
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  worker:
+    image: ghcr.io/shamaezaheer/internbd-backend:${IMAGE_TAG:-latest}
+    command: ["arq", "app.worker.WorkerSettings"]
+    restart: unless-stopped
+    env_file: .env.prod
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    image: ghcr.io/shamaezaheer/internbd-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    env_file: .env.prod
+    depends_on:
+      - backend
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: internbd
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: internbd
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U internbd"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # IMPORTANT: No ports: mapping. Reachable only via Docker network.
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-}
+    restart: unless-stopped
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # IMPORTANT: No ports: mapping. Reachable only via Docker network.
+
+  backup:
+    image: alpine:3.19
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: internbd
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: internbd
+    volumes:
+      - pgdata:/var/lib/postgresql/data:ro
+      - uploads:/app/uploads:ro
+      - backups:/backups
+      - ../infra/scripts/backup-db.sh:/backup-db.sh:ro
+    depends_on:
+      - postgres
+    entrypoint: >
+      sh -c "apk add --no-cache postgresql-client age &&
+             echo '30 2 * * * /backup-db.sh' | crontab - &&
+             crond -f"
+
+volumes:
+  pgdata:
+  redisdata:
+  uploads:
+  backups:
